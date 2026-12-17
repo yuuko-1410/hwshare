@@ -1,9 +1,9 @@
 # hwshare —— 华为互传 (iShare) 的 Rust + CPUI 跨平台应用
 
 用 Rust 从零实现的华为分享 / 华为互传（iShare）协议栈，界面使用 CPU 渲染的即时模式 UI 框架 **CPUI 0.3**。
-当前支持 **macOS** 与 **Android**，目标是让非华为设备也能直接出现在鸿蒙 PC / 华为手机的「华为分享」面板里并双向互传文件（原生协议，不是 LocalSend 之类的替代 App）。
+当前支持 **macOS**、**Windows** 与 **Android**，目标是让非华为设备也能直接出现在鸿蒙 PC / 华为手机的「华为分享」面板里并双向互传文件（原生协议，不是 LocalSend 之类的替代 App）。
 
-目录采用 Flutter 风格分层：**共享协议在 `core/`、共享界面在 `lib/`，平台入口与打包在各自平台目录 `macos/`、`android/`**。
+目录采用 Flutter 风格分层：**共享协议在 `core/`、共享界面在 `lib/`，平台入口与打包在各自平台目录 `macos/`、`windows/`、`android/`**。
 
 ---
 
@@ -23,7 +23,8 @@
 - **系统分享 / 打开方式**
   - Android：接入 `ACTION_SEND` / `ACTION_SEND_MULTIPLE`（兼容 Uri / ArrayList / Parcelable[] / ClipData）；二级页面侧滑返回主界面
   - macOS：`NSApplicationDelegate` 处理 `openURLs:` / `openFiles:`（Finder 打开方式、拖到 Dock），也支持命令行传文件
-- **保存位置**：桌面默认 `~/Downloads`（可改）；Android 收到文件后自动导出到公共目录 `Download/hwshare-recv`
+- **保存位置**：桌面（macOS/Windows）默认 `~/Downloads` / `%USERPROFILE%\Downloads`（可改）；Android 收到文件后自动导出到公共目录 `Download/hwshare-recv`
+- **Windows 权限**：普通权限运行即可（无需管理员）；配置/身份/历史/日志自动写入 `%USERPROFILE%\.config\hwpc-share`；首次运行请允许 Windows 防火墙入站（或管理员运行 `windows/allow-firewall.bat`）
 - **协议核心（Rust）**
   - 发现：CoAP `device_discover`（广播/组播/单播、主动发现请求）
   - 身份：持久 RSA-2048（SPKI 派生 `UDID` / `META_NODE_ID`）
@@ -73,6 +74,10 @@ hwshare/
 │       ├── main.rs               # 启动入口 + NSApplicationDelegate（openURLs/openFiles 接收系统“打开方式”）
 │       └── bin/cli.rs            # 调试 CLI：recv / send（不经过 GUI，便于联调）
 │
+├── windows/                      # Windows 平台目录（GUI 子系统 exe）
+│   ├── Cargo.toml / src/main.rs  # 入口（argv 文件、默认下载目录、配置目录适配）
+│   └── allow-firewall.bat        # 一键添加入站防火墙规则（需管理员）
+│
 └── android/                      # Android 平台目录（Gradle 工程）
     ├── .gitignore
     ├── build.gradle.kts / settings.gradle.kts
@@ -107,6 +112,22 @@ cargo run -p hwshare-macos --release   # 或 ./run_macos.sh
 ./macos/make-app.sh                    # 打包 .app（支持 Finder“打开方式 → 华为互传”）
 open target/release/hwShare.app
 ```
+
+### Windows
+
+产物为单个 `hwshare.exe`（x64，GUI 子系统）。**权限**：无需管理员；首次运行绑定 UDP 5684 / TCP 45679 时 Windows 防火墙会弹窗，请勾选「专用网络」并允许；若误点拒绝，右键以管理员身份运行 `windows/allow-firewall.bat` 自动加入站规则。
+
+```powershell
+# Windows 本机（MSVC 工具链）
+cargo build --release -p hwshare-windows
+# 产物: target\release\hwshare.exe
+
+# macOS/Linux 交叉编译（需 x86_64-w64-mingw32 工具链：brew install mingw-w64）
+cargo build --release --target x86_64-pc-windows-gnu -p hwshare-windows
+# 产物: target\x86_64-pc-windows-gnu\release\hwshare.exe
+```
+
+GitHub Release 也提供 `hwshare-windows-x64.zip`（含 `hwshare.exe`、`allow-firewall.bat`、`README.md`）。
 
 ### Android
 

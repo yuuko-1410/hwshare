@@ -101,6 +101,12 @@ fn perform_file_action(action: &str, path: &str, name: &str) {
             {
                 let _ = std::process::Command::new("xdg-open").arg(path).spawn();
             }
+            #[cfg(target_os = "windows")]
+            {
+                let _ = std::process::Command::new("cmd")
+                    .args(["/C", "start", "", path])
+                    .spawn();
+            }
         } else if action == "reveal" {
             #[cfg(target_os = "macos")]
             {
@@ -111,6 +117,12 @@ fn perform_file_action(action: &str, path: &str, name: &str) {
                 let p = std::path::Path::new(path);
                 let dir = p.parent().unwrap_or(p);
                 let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let _ = std::process::Command::new("explorer")
+                    .arg(format!("/select,{}", path))
+                    .spawn();
             }
         }
     }
@@ -155,6 +167,14 @@ struct HistoryEntry {
     note: String,
 }
 
+#[cfg(not(target_os = "android"))]
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 fn history_path() -> PathBuf {
     #[cfg(target_os = "android")]
     {
@@ -162,8 +182,7 @@ fn history_path() -> PathBuf {
     }
     #[cfg(not(target_os = "android"))]
     {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        PathBuf::from(home).join(".config/hwpc-share/history.json")
+        home_dir().join(".config/hwpc-share/history.json")
     }
 }
 
@@ -198,8 +217,7 @@ fn ui_settings_path() -> PathBuf {
     }
     #[cfg(not(target_os = "android"))]
     {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        PathBuf::from(home).join(".config/hwpc-share/ui-settings.json")
+        home_dir().join(".config/hwpc-share/ui-settings.json")
     }
 }
 
@@ -248,43 +266,77 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(unix)]
+fn local_tm_parts(ts: u64) -> (i32, i32, i32, i32) {
+    let t = ts as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::localtime_r(&t, &mut tm);
+    }
+    (tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
+}
+
+#[cfg(target_os = "windows")]
+fn local_tm_parts(ts: u64) -> (i32, i32, i32, i32) {
+    #[repr(C)]
+    struct FileTime {
+        lo: u32,
+        hi: u32,
+    }
+    #[repr(C)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        ms: u16,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn FileTimeToLocalFileTime(ft: *const FileTime, out: *mut FileTime) -> i32;
+        fn FileTimeToSystemTime(ft: *const FileTime, out: *mut SystemTime) -> i32;
+    }
+    // Windows FILETIME：100ns 间隔，起点 1601-01-01
+    let ticks = (ts as u64).saturating_add(11_644_473_600) * 10_000_000;
+    let ft = FileTime {
+        lo: (ticks & 0xffff_ffff) as u32,
+        hi: (ticks >> 32) as u32,
+    };
+    let mut local = FileTime { lo: 0, hi: 0 };
+    let mut st = SystemTime {
+        year: 1970,
+        month: 1,
+        day_of_week: 0,
+        day: 1,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        ms: 0,
+    };
+    unsafe {
+        FileTimeToLocalFileTime(&ft, &mut local);
+        FileTimeToSystemTime(&local, &mut st);
+    }
+    (st.month as i32, st.day as i32, st.hour as i32, st.minute as i32)
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+fn local_tm_parts(_ts: u64) -> (i32, i32, i32, i32) {
+    (1, 1, 0, 0)
+}
+
 fn fmt_time(ts: u64) -> String {
-    #[cfg(unix)]
-    {
-        let t = ts as libc::time_t;
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        unsafe {
-            libc::localtime_r(&t, &mut tm);
-        }
-        format!(
-            "{:02}-{:02} {:02}:{:02}",
-            tm.tm_mon + 1,
-            tm.tm_mday,
-            tm.tm_hour,
-            tm.tm_min
-        )
-    }
-    #[cfg(not(unix))]
-    {
-        format!("{ts}")
-    }
+    let (m, d, h, min) = local_tm_parts(ts);
+    format!("{m:02}-{d:02} {h:02}:{min:02}")
 }
 
 /// 仅用于显示的时间参数字典
 fn local_hms(ts: u64) -> String {
-    #[cfg(unix)]
-    {
-        let t = ts as libc::time_t;
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        unsafe {
-            libc::localtime_r(&t, &mut tm);
-        }
-        format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
-    }
-    #[cfg(not(unix))]
-    {
-        format!("{ts}")
-    }
+    let (_m, _d, h, min) = local_tm_parts(ts);
+    format!("{h:02}:{min:02}")
 }
 
 // ------------------------------------------------------------ 状态
@@ -2028,8 +2080,7 @@ fn log_file_path() -> PathBuf {
     }
     #[cfg(not(target_os = "android"))]
     {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        PathBuf::from(home).join(".config/hwpc-share/hwshare.log")
+        home_dir().join(".config/hwpc-share/hwshare.log")
     }
 }
 
@@ -2056,10 +2107,7 @@ fn default_save_dir() -> String {
     }
     #[cfg(not(target_os = "android"))]
     {
-        if let Ok(home) = std::env::var("HOME") {
-            return format!("{home}/Downloads");
-        }
-        std::env::temp_dir().display().to_string()
+        return home_dir().join("Downloads").display().to_string();
     }
 }
 

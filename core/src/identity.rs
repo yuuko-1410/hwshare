@@ -19,9 +19,11 @@ pub fn default_key_path() -> PathBuf {
     }
     #[cfg(not(target_os = "android"))]
     {
-        let base = std::env::var("HPC_SHARE_CONFIG").unwrap_or_else(|_| {
-            format!("{}/.config/hwpc-share", std::env::var("HOME").unwrap_or_else(|_| ".".into()))
-        });
+        let home = std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap_or_else(|_| ".".into());
+        let base = std::env::var("HPC_SHARE_CONFIG")
+            .unwrap_or_else(|_| format!("{home}/.config/hwpc-share"));
         Path::new(&base).join("huawei-identity.pem")
     }
 }
@@ -77,7 +79,10 @@ mod tests {
     use super::*;
     #[test]
     fn identity_matches_python_file_if_present() {
-        let p = Path::new(&std::env::var("HOME").unwrap()).join(".config/hwpc-share/huawei-identity.pem");
+        let home = std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap_or_else(|_| ".".into());
+        let p = Path::new(&home).join(".config/hwpc-share/huawei-identity.pem");
         if !p.exists() { return; }
         let key = load_or_create(&p).unwrap();
         let der = public_der(&key).unwrap();

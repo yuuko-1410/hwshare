@@ -1,0 +1,15 @@
+[package]
+name = "hwshare-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Windows 平台入口（Flutter 风格 windows/ 目录）"
+
+[[bin]]
+name = "hwshare"
+path = "src/main.rs"
+
+[dependencies]
+cpui.workspace = true
+hwshare-core.workspace = true
+hwshare-ui.workspace = true
