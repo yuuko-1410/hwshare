@@ -168,13 +168,18 @@ public class CpuiActivity extends NativeActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode == REQ_PICK_FILES) {
+            logFile("onActivityResult picker: resultCode=" + resultCode + " data=" + (data != null));
             if (resultCode == RESULT_OK && data != null) {
                 try {
                     ArrayList<Uri> uris = collectUris(data);
+                    logFile("picker collected uris=" + uris.size() + " dataUri=" + data.getData() + " clip=" + (data.getClipData() != null ? data.getClipData().getItemCount() : 0));
                     if (!uris.isEmpty()) {
                         copyUrisToShared(uris);
+                    } else {
+                        writePickToken();
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    logFile("picker error: " + t);
                 }
             }
             return;
@@ -182,23 +187,59 @@ public class CpuiActivity extends NativeActivity {
         super.onActivityResult(requestCode, resultCode, data);
     }
 
+    /** 追加一行诊断日志到 cacheDir/hwshare_shared/android.log（Rust 会读取并显示在设置页日志里）。 */
+    private void logFile(String msg) {
+        try {
+            File dir = new File(getCacheDir(), "hwshare_shared");
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+            File f = new File(dir, "android.log");
+            if (f.length() > 200 * 1024) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+            try (FileWriter w = new FileWriter(f, true)) {
+                w.write(new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date())
+                        + " " + msg + "\n");
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void writePickToken() {
+        try {
+            File dir = new File(getCacheDir(), "hwshare_shared");
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+            try (FileWriter w = new FileWriter(new File(dir, "token.txt"))) {
+                w.write(Long.toString(System.nanoTime()));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** App 内点击“选择文件”时由 Rust 调用：打开系统文件选择器（可多选）。 */
     public void hwsharePickFiles() {
         runOnUiThread(() -> {
+            logFile("hwsharePickFiles: opening system picker");
             try {
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 i.addCategory(Intent.CATEGORY_OPENABLE);
                 i.setType("*/*");
                 i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
                 startActivityForResult(i, REQ_PICK_FILES);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                logFile("ACTION_OPEN_DOCUMENT failed: " + t + "，改用 ACTION_GET_CONTENT");
                 try {
                     Intent i = new Intent(Intent.ACTION_GET_CONTENT);
                     i.addCategory(Intent.CATEGORY_OPENABLE);
                     i.setType("*/*");
                     i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     startActivityForResult(Intent.createChooser(i, "选择文件"), REQ_PICK_FILES);
-                } catch (Throwable ignored2) {
+                } catch (Throwable t2) {
+                    logFile("ACTION_GET_CONTENT failed: " + t2);
                 }
             }
         });
@@ -215,6 +256,7 @@ public class CpuiActivity extends NativeActivity {
         }
         try {
             ArrayList<Uri> uris = collectUris(intent);
+            logFile("handleShareIntent action=" + action + " uris=" + uris.size());
             if (uris.isEmpty()) {
                 return;
             }
@@ -224,9 +266,17 @@ public class CpuiActivity extends NativeActivity {
         }
     }
 
-    /** 安全收集 EXTRA_STREAM：Uri / ArrayList / Parcelable[] / String 都兼容。 */
+    /** 安全收集 URI：intent.getData() / EXTRA_STREAM / ClipData 都兼容。 */
     private ArrayList<Uri> collectUris(Intent intent) {
         ArrayList<Uri> uris = new ArrayList<>();
+        try {
+            // ACTION_OPEN_DOCUMENT 单选时 AOSP/DocumentsUI 把 URI 放在 data 里（不是 EXTRA_STREAM）
+            Uri dataUri = intent.getData();
+            if (dataUri != null) {
+                uris.add(dataUri);
+            }
+        } catch (Throwable ignored) {
+        }
         try {
             Bundle extras = intent.getExtras();
             if (extras != null) {
@@ -234,17 +284,15 @@ public class CpuiActivity extends NativeActivity {
             }
         } catch (Throwable ignored) {
         }
-        if (uris.isEmpty()) {
-            try {
-                ClipData clip = intent.getClipData();
-                if (clip != null) {
-                    for (int i = 0; i < clip.getItemCount(); i++) {
-                        Uri u = clip.getItemAt(i).getUri();
-                        if (u != null) uris.add(u);
-                    }
+        try {
+            ClipData clip = intent.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null && !uris.contains(u)) uris.add(u);
                 }
-            } catch (Throwable ignored) {
             }
+        } catch (Throwable ignored) {
         }
         return uris;
     }
@@ -290,15 +338,21 @@ public class CpuiActivity extends NativeActivity {
             File out = new File(dir, name);
             try (InputStream in = getContentResolver().openInputStream(u);
                  OutputStream os = new FileOutputStream(out)) {
-                if (in == null) continue;
+                if (in == null) {
+                    logFile("copy fail: openInputStream null for " + u);
+                    continue;
+                }
                 byte[] buf = new byte[65536];
                 int n;
+                long total = 0;
                 while ((n = in.read(buf)) > 0) {
                     os.write(buf, 0, n);
+                    total += n;
                 }
                 names.append(name).append('\n');
-            } catch (Throwable ignored) {
-                // 单个文件失败不影响其他文件
+                logFile("copied " + name + " bytes=" + total + " from " + u);
+            } catch (Throwable t) {
+                logFile("copy fail: " + name + " from " + u + " err=" + t);
             }
             idx++;
         }
@@ -306,10 +360,7 @@ public class CpuiActivity extends NativeActivity {
             w.write(names.toString());
         } catch (Throwable ignored) {
         }
-        try (FileWriter w = new FileWriter(new File(dir, "token.txt"))) {
-            w.write(Long.toString(System.nanoTime()));
-        } catch (Throwable ignored) {
-        }
+        writePickToken();
     }
 
     private String mimeOf(String name) {
@@ -379,7 +430,8 @@ public class CpuiActivity extends NativeActivity {
     public void hwshareExportFile(final String path, final String name) {
         runOnUiThread(() -> {
             try {
-                exportToDownloads(path, name);
+                Uri u = exportToDownloads(path, name);
+                logFile("export " + name + " -> " + (u != null ? u.toString() : "FAILED"));
             } catch (Throwable ignored) {
             }
         });

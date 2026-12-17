@@ -361,6 +361,8 @@ pub struct HwShareApp {
     last_view_key: u8,
     back_intercept_sent: bool,
     last_pick_token: String,
+    android_log_pos: usize,
+    log_copied_at: Option<Instant>,
     last_discover: Instant,
     // 设备
     devices: Vec<Device>,
@@ -403,6 +405,15 @@ impl HwShareApp {
                 n
             }
         };
+        // 启动时载入上次日志（最多 400 行，并控制文件大小）
+        let mut initial_logs: Vec<String> = std::fs::read_to_string(log_file_path())
+            .map(|s| s.lines().map(|l| l.to_string()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        if initial_logs.len() > 400 {
+            let start = initial_logs.len() - 400;
+            initial_logs.drain(..start);
+            let _ = std::fs::write(log_file_path(), initial_logs.join("\n") + "\n");
+        }
         Self {
             identity,
             device_name,
@@ -438,6 +449,8 @@ impl HwShareApp {
             last_view_key: 0,
             back_intercept_sent: false,
             last_pick_token: read_pick_token(),
+            android_log_pos: 0,
+            log_copied_at: None,
             last_discover: Instant::now(),
             devices: Vec::new(),
             files,
@@ -451,7 +464,7 @@ impl HwShareApp {
             tx_total: 0,
             tx_recorded: false,
             history: load_history(),
-            logs: Vec::new(),
+            logs: initial_logs,
         }
     }
 
@@ -477,11 +490,55 @@ impl HwShareApp {
 
     fn log(&mut self, msg: impl Into<String>) {
         let line = format!("[{}] {}", hwshare_core::discovery::now_hms(), msg.into());
+        self.push_log_line(line);
+    }
+
+    fn push_log_line(&mut self, line: String) {
         eprintln!("{line}");
+        {
+            use std::io::Write;
+            let p = log_file_path();
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+                let _ = writeln!(f, "{line}");
+            }
+        }
         self.logs.push(line);
-        if self.logs.len() > 100 {
-            let drop = self.logs.len() - 100;
+        if self.logs.len() > 2000 {
+            let drop = self.logs.len() - 2000;
             self.logs.drain(..drop);
+        }
+    }
+
+    /// 把 Java 侧写入的 android.log 增量并入应用日志（设置页可见、可复制）
+    fn sync_android_log(&mut self) {
+        #[cfg(target_os = "android")]
+        {
+            let p = android_log_path();
+            let Ok(meta) = std::fs::metadata(&p) else { return };
+            let len = meta.len() as usize;
+            if len == self.android_log_pos {
+                return;
+            }
+            if len < self.android_log_pos {
+                self.android_log_pos = 0;
+            }
+            let Ok(bytes) = std::fs::read(&p) else { return };
+            let slice = &bytes[self.android_log_pos.min(bytes.len())..];
+            let text = String::from_utf8_lossy(slice);
+            for line in text.lines() {
+                let line = line.trim_end();
+                if !line.is_empty() {
+                    self.push_log_line(format!("[android] {line}"));
+                }
+            }
+            self.android_log_pos = len;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = &self.android_log_pos;
         }
     }
 
@@ -1582,22 +1639,53 @@ impl HwShareApp {
                         });
                     });
 
-                if !self.logs.is_empty() {
-                    ui.container(Style::default())
-                        .w_fill()
-                        .p(12)
-                        .rounded_lg()
-                        .bg_muted()
-                        .children(|ui| {
-                            ui.column().w_fill().gap(2).children(|ui| {
-                                ui.text("日志").font_medium();
-                                let start = self.logs.len().saturating_sub(10);
-                                for line in &self.logs[start..] {
-                                    ui.text(line).text_sm().mono().muted();
-                                }
+                ui.container(Style::default())
+                    .w_fill()
+                    .p(12)
+                    .rounded_lg()
+                    .bg_muted()
+                    .children(|ui| {
+                        ui.column().w_fill().gap(6).children(|ui| {
+                            ui.row().w_fill().justify_between().items_center().children(|ui| {
+                                ui.text(format_args!("完整日志（{} 行）", self.logs.len())).font_medium();
+                                ui.row().gap(6).items_center().children(|ui| {
+                                    let copied = self
+                                        .log_copied_at
+                                        .map(|t| t.elapsed() < Duration::from_secs(2))
+                                        .unwrap_or(false);
+                                    if copied {
+                                        ui.badge("已复制").success();
+                                    }
+                                    if ui
+                                        .button("复制日志")
+                                        .small()
+                                        .icon(IconName::Copy)
+                                        .outline()
+                                        .clicked()
+                                    {
+                                        let text = self.logs.join("\n");
+                                        ui.copy_text(text);
+                                        self.log_copied_at = Some(Instant::now());
+                                    }
+                                });
                             });
+                            ui.text(format_args!("日志文件：{}", log_file_path().display()))
+                                .text_sm()
+                                .muted()
+                                .truncate();
+                            if self.logs.is_empty() {
+                                ui.text("暂无日志").text_sm().muted();
+                            } else {
+                                ui.scroll().w_fill().h(260).children(|ui| {
+                                    ui.column().w_fill().gap(1).children(|ui| {
+                                        for line in &self.logs {
+                                            ui.text(line).text_sm().mono().muted().selectable();
+                                        }
+                                    });
+                                });
+                            }
                         });
-                }
+                    });
             });
         });
     }
@@ -1704,6 +1792,7 @@ impl App for HwShareApp {
         #[cfg(target_os = "android")]
         {
             ui.request_repaint_after(Duration::from_millis(300));
+            self.sync_android_log();
             let tok = read_pick_token();
             if !tok.is_empty() && tok != self.last_pick_token {
                 self.last_pick_token = tok;
@@ -1713,6 +1802,8 @@ impl App for HwShareApp {
                     self.add_files(files);
                     self.view = View::Main;
                     self.rx_view = false;
+                } else {
+                    self.log("Android 选择/分享未得到文件（详情见 [android] 日志）");
                 }
             }
         }
@@ -1745,6 +1836,9 @@ impl App for HwShareApp {
         }
         if self.rx_progress.is_some() || self.sending || self.pending.is_some() {
             ui.request_repaint_after(Duration::from_millis(300));
+        }
+        if self.log_copied_at.map(|t| t.elapsed() < Duration::from_secs(2)).unwrap_or(false) {
+            ui.request_repaint_after(Duration::from_millis(250));
         }
         // 收到传输请求：把窗口拉到最前并让 Dock/任务栏提醒
         if self.focus_pending {
@@ -1925,6 +2019,22 @@ fn consume_pick_markers() {
     let dir = "/data/user/0/dev.hwshare.app/cache/hwshare_shared";
     let _ = std::fs::remove_file(format!("{dir}/list.txt"));
     let _ = std::fs::remove_file(format!("{dir}/token.txt"));
+}
+
+fn log_file_path() -> PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        return PathBuf::from("/data/user/0/dev.hwshare.app/files/hwshare.log");
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        PathBuf::from(home).join(".config/hwpc-share/hwshare.log")
+    }
+}
+
+fn android_log_path() -> PathBuf {
+    PathBuf::from("/data/user/0/dev.hwshare.app/cache/hwshare_shared/android.log")
 }
 
 fn read_pick_token() -> String {

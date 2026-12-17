@@ -29,6 +29,7 @@
   - 身份：持久 RSA-2048（SPKI 派生 `UDID` / `META_NODE_ID`）
   - 接收：opening ACK → capabilities → RSA-2048 OAEP + AES-256-GCM 会话密钥 → offer → 用户确认 → MetaNode → byte/file 通道 → DFile 批量落盘
   - 发送：完整 iShare 发送链路（认证 / 密钥交换 / offer / 网络与逻辑地址 / MetaNode / 双通道 / 预览 / DFile 批量）
+- **完整日志**：所有事件（含 Android 侧选择器/复制/导出诊断）写入日志文件并在「设置 → 完整日志」滚动展示，可多选文字或一键「复制日志」
 - **调试 CLI**：`hwshare-cli recv ...` / `hwshare-cli send ...`
 
 ---
