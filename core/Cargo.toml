@@ -1,0 +1,21 @@
+[package]
+name = "hwshare-core"
+version = "0.1.0"
+edition = "2021"
+description = "Huawei Share (iShare) protocol core: discovery, identity, crypto (Rust port)"
+license = "GPL-3.0-only"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.10", features = ["oid"] }
+sha1 = { version = "0.10", features = ["oid"] }
+hmac = "0.12"
+aes-gcm = "0.10"
+rsa = { version = "0.9", features = ["sha2", "pem"] }
+base64 = "0.22"
+hex = "0.4"
+rand = "0.8"
+socket2 = { version = "0.5", features = ["all"] }
+anyhow = "1"
+unicode-normalization = "0.1"

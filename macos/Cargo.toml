@@ -1,0 +1,24 @@
+[package]
+name = "hwshare-macos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "macOS 平台入口（Flutter 风格 macos/ 目录）"
+
+[[bin]]
+name = "hwshare"
+path = "src/main.rs"
+
+[dependencies]
+cpui.workspace = true
+hwshare-core.workspace = true
+hwshare-ui.workspace = true
+
+[[bin]]
+name = "hwshare-cli"
+path = "src/bin/cli.rs"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.5.3"
+objc2-app-kit = "0.2.2"
+objc2-foundation = "0.2.2"

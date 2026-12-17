@@ -1,0 +1,23 @@
+[package]
+name = "hwshare-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "华为互传 (hwShare) 的共享 CPUI 界面：macOS / Android 共用"
+
+[lib]
+name = "hwshare_ui"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+cpui.workspace = true
+hwshare-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22.5"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
